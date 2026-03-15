@@ -1,0 +1,825 @@
+/**
+ * Nameplate Preview Utilities
+ * Functions for generating machine model nameplate previews and PDFs
+ */
+
+// --- Types ---
+
+export interface Company {
+  id: string;
+  name: string;
+  phoneNumbers?: string[];
+  emails?: string[];
+  address?: string;
+  nif?: string;
+  nis?: string;
+  rcn?: string;
+  rib?: string;
+  logos?: Array<{
+    id: string;
+    filename: string;
+    url: string;
+    isActive: boolean;
+  }>;
+  activeLogoId?: string;
+}
+
+export interface MachineModel {
+  id: string;
+  name: string;
+  code: string;
+  isManufactured: boolean;
+  family?: {
+    id: string;
+    name: string;
+  };
+  modelSpecs?: Array<{
+    id: string;
+    specDefinitionId: string;
+    specDefinition: {
+      id: string;
+      code: string;
+      unit?: string;
+      labelEn?: string;
+      labelFr?: string;
+      labelAr?: string;
+      category?: string;
+    };
+    value?: string;
+    sortOrder: number;
+  }>;
+}
+
+export interface NameplateConfig {
+  // Toggle
+  useInNameplate: boolean;
+
+  // Header settings
+  nameplateLogoScaling: number;
+  nameplateLogoOffsetX: number;
+  nameplateLogoOffsetY: number;
+
+  // Company name settings
+  nameplateCompanyNameFontFamily: string;
+  nameplateCompanyNameFontSize: number;
+  nameplateCompanyNameTextColor: string;
+  nameplateCompanyNameBold: boolean;
+
+  // Machine name settings
+  nameplateMachineNameFontFamily: string;
+  nameplateMachineNameFontSize: number;
+  nameplateMachineNameTextColor: string;
+  nameplateMachineNameBold: boolean;
+
+  // Spec label settings
+  nameplateSpecLabelFontFamily: string;
+  nameplateSpecLabelFontSize: number;
+  nameplateSpecLabelTextColor: string;
+  nameplateSpecLabelBold: boolean;
+
+  // Spec value settings
+  nameplateSpecValueFontFamily: string;
+  nameplateSpecValueFontSize: number;
+  nameplateSpecValueTextColor: string;
+  nameplateSpecValueBold: boolean;
+
+  // Manufacturing info settings
+  nameplateManufacturingInfoFontFamily: string;
+  nameplateManufacturingInfoFontSize: number;
+  nameplateManufacturingInfoTextColor: string;
+
+  // Company info settings
+  nameplateCompanyInfoFontFamily: string;
+  nameplateCompanyInfoFontSize: number;
+  nameplateCompanyInfoTextColor: string;
+
+  // Layout settings
+  nameplateDirection: string; // LTR or RTL
+  nameplateLanguage: string; // FR, EN, AR
+  nameplatePadding: number;
+  nameplateBorderWidth: number;
+  nameplateBorderColor: string;
+  nameplateBackgroundColor: string;
+
+  // Selected specs (JSON array of spec definition IDs)
+  nameplateSelectedSpecIds: string;
+
+  // Manufacturing place
+  nameplateManufacturingPlace: string;
+
+  // Which company fields to include
+  nameplateIncludeAddress: boolean;
+  nameplateIncludePhone: boolean;
+  nameplateIncludeEmail: boolean;
+  nameplateIncludeNif: boolean;
+  nameplateIncludeNis: boolean;
+  nameplateIncludeRcn: boolean;
+  nameplateIncludeRib: boolean;
+
+  // "Made in Algeria" text settings
+  nameplateIncludeMadeInAlgeria: boolean;
+  nameplateMadeInAlgeriaText: string;
+  nameplateMadeInAlgeriaFontFamily: string;
+  nameplateMadeInAlgeriaFontSize: number;
+  nameplateMadeInAlgeriaTextColor: string;
+  nameplateMadeInAlgeriaBold: boolean;
+}
+
+export interface NameplatePreviewData {
+  model: {
+    id: string;
+    fullName: string; // "Family Name Model Name"
+    code: string;
+    isManufactured: boolean;
+  };
+  selectedSpecs: Array<{
+    label: { en: string; fr: string; ar: string };
+    value: string;
+    unit: string | null;
+  }>;
+  serialNumber: string;
+  manufacturingDate: string;
+  manufacturingPlace: string;
+  madeInAlgeriaText: string;
+  company: Company;
+  logoBase64: string;
+  config: NameplateConfig;
+  language: 'FR' | 'EN' | 'AR';
+}
+
+// --- Helper Functions ---
+
+export const getTodayDate = (): string => {
+  const today = new Date();
+  const day = String(today.getDate()).padStart(2, '0');
+  const month = String(today.getMonth() + 1).padStart(2, '0');
+  const year = today.getFullYear();
+  return `${day}/${month}/${year}`;
+};
+
+export const getCurrentYear = (): number => {
+  return new Date().getFullYear();
+};
+
+/**
+ * Select specs for nameplate (max 4 specs)
+ */
+export const selectSpecsForNameplate = (
+  modelSpecs: MachineModel['modelSpecs'] = [],
+  selectedSpecIds: string[] | undefined,
+  maxSpecs: number = 4
+): MachineModel['modelSpecs'] => {
+  if (!modelSpecs || modelSpecs.length === 0) return [];
+
+  // If selected IDs provided, use those
+  if (selectedSpecIds && selectedSpecIds.length > 0) {
+    const selected = modelSpecs.filter(ms => selectedSpecIds.includes(ms.specDefinitionId));
+    // If we have fewer than max, fill from remaining by sortOrder
+    if (selected.length < maxSpecs) {
+      const remaining = modelSpecs
+        .filter(ms => !selectedSpecIds.includes(ms.specDefinitionId))
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      const needed = Math.min(maxSpecs - selected.length, remaining.length);
+      return [...selected, ...remaining.slice(0, needed)];
+    }
+    return selected.slice(0, maxSpecs);
+  }
+
+  // No selection provided, use first maxSpecs by sortOrder
+  return modelSpecs
+    .sort((a, b) => a.sortOrder - b.sortOrder)
+    .slice(0, maxSpecs);
+};
+
+/**
+ * Prepare nameplate data from model and options
+ */
+export const prepareNameplateData = async (
+  model: MachineModel,
+  company: Company,
+  config: NameplateConfig,
+  options: {
+    selectedSpecIds?: string | string[];
+    serialNumber?: string;
+    manufacturingDate?: string;
+    manufacturingPlace?: string;
+  } = {}
+): Promise<NameplatePreviewData | null> => {
+  try {
+    console.log('prepareNameplateData called with:', {
+      modelId: model?.id,
+      isManufactured: model?.isManufactured,
+      companyId: company?.id,
+      hasModelSpecs: !!model?.modelSpecs,
+      modelSpecsCount: model?.modelSpecs?.length || 0,
+      options,
+    });
+
+    if (!model) {
+      console.error('Model is required for nameplate generation');
+      return null;
+    }
+
+    if (!model.isManufactured) {
+      console.error('Cannot generate nameplate for non-manufactured model');
+      return null;
+    }
+
+    if (!company) {
+      console.error('Company is required for nameplate generation');
+      return null;
+    }
+
+    // Parse selected spec IDs (handle both string and array input)
+    let parsedSpecIds: string[] | undefined;
+    if (options.selectedSpecIds) {
+      try {
+        if (Array.isArray(options.selectedSpecIds)) {
+          parsedSpecIds = options.selectedSpecIds;
+        } else {
+          parsedSpecIds = JSON.parse(options.selectedSpecIds);
+        }
+        console.log('Parsed selectedSpecIds:', parsedSpecIds);
+      } catch (e) {
+        console.warn('Failed to parse selectedSpecIds:', e);
+        parsedSpecIds = undefined;
+      }
+    }
+
+    // If no spec IDs from options, try config
+    if (!parsedSpecIds && config?.nameplateSelectedSpecIds) {
+      try {
+        parsedSpecIds = JSON.parse(config.nameplateSelectedSpecIds);
+        console.log('Parsed config.nameplateSelectedSpecIds:', parsedSpecIds);
+      } catch (e) {
+        console.warn('Failed to parse config.nameplateSelectedSpecIds:', e);
+        parsedSpecIds = undefined;
+      }
+    }
+
+    // Get selected specs (max 4)
+    const selectedModelSpecs = selectSpecsForNameplate(
+      model.modelSpecs || [],
+      parsedSpecIds
+    );
+    console.log('Selected model specs:', selectedModelSpecs);
+
+    // Format specs for display
+    const selectedSpecs = selectedModelSpecs.map(ms => ({
+      label: {
+        en: ms.specDefinition?.labelEn || ms.specDefinition?.code || '',
+        fr: ms.specDefinition?.labelFr || ms.specDefinition?.code || '',
+        ar: ms.specDefinition?.labelAr || ms.specDefinition?.code || '',
+      },
+      value: ms.value || '',
+      unit: ms.specDefinition?.unit || null,
+    }));
+    console.log('Formatted selectedSpecs:', selectedSpecs);
+
+    // Get full machine name
+    const fullName = model.family
+      ? `${model.family.name} ${model.name}`
+      : model.name;
+
+    // Get serial number (use provided or generate)
+    const serialNumber = options.serialNumber || `SN-${getCurrentYear()}-0001`;
+
+    // Get manufacturing date
+    const manufacturingDate = options.manufacturingDate || getTodayDate();
+
+    // Get manufacturing place
+    const manufacturingPlace = options.manufacturingPlace || config?.nameplateManufacturingPlace || '';
+
+    // Get logo as base64
+    const logoBase64 = await getLogoAsBase64(company);
+
+    // Determine language
+    const language = (config?.nameplateLanguage as 'FR' | 'EN' | 'AR') || 'FR';
+
+    const result: NameplatePreviewData = {
+      model: {
+        id: model.id,
+        fullName,
+        code: model.code || '',
+        isManufactured: model.isManufactured,
+      },
+      selectedSpecs,
+      serialNumber,
+      manufacturingDate,
+      manufacturingPlace,
+      madeInAlgeriaText: config?.nameplateMadeInAlgeriaText || 'Made in Algeria',
+      company,
+      logoBase64,
+      config: config || ({} as NameplateConfig),
+      language,
+    };
+
+    console.log('Returning prepared data:', {
+      modelName: result.model.fullName,
+      specsCount: result.selectedSpecs.length,
+      language: result.language,
+      hasLogo: !!result.logoBase64,
+    });
+
+    return result;
+  } catch (error) {
+    console.error('Error preparing nameplate data:', error);
+    return null;
+  }
+};
+
+/**
+ * Get company logo as base64 string
+ */
+const getLogoAsBase64 = async (company: Company): Promise<string> => {
+  try {
+    if (!company.logos || company.logos.length === 0) {
+      console.warn('No logos found for company');
+      return '';
+    }
+
+    const activeLogo = company.logos.find(
+      logo => logo.isActive || logo.id === company.activeLogoId
+    );
+
+    if (!activeLogo) {
+      console.warn('No active logo found, trying first logo');
+      // Try to use the first logo if no active one is found
+      const firstLogo = company.logos[0];
+      if (!firstLogo || !firstLogo.url) {
+        console.warn('No valid logo URL found');
+        return '';
+      }
+    }
+
+    const logoToUse = activeLogo || company.logos[0];
+
+    if (!logoToUse.url) {
+      console.warn('Logo URL is missing');
+      return '';
+    }
+
+    console.log('Fetching logo from:', logoToUse.url);
+
+    // Fetch logo and convert to base64
+    const response = await fetch(logoToUse.url);
+
+    if (!response.ok) {
+      console.error('Failed to fetch logo:', response.status, response.statusText);
+      return '';
+    }
+
+    const buffer = await response.arrayBuffer();
+    const base64 = btoa(
+      new Uint8Array(buffer).reduce((data, byte) => data + String.fromCharCode(byte), '')
+    );
+
+    // Detect MIME type from URL or file type
+    const extension = logoToUse.filename.split('.').pop()?.toLowerCase() || 'png';
+    const mimeTypes: Record<string, string> = {
+      'png': 'image/png',
+      'jpg': 'image/jpeg',
+      'jpeg': 'image/jpeg',
+      'gif': 'image/gif',
+      'webp': 'image/webp',
+      'svg': 'image/svg+xml',
+    };
+    const mimeType = mimeTypes[extension] || logoToUse.fileType || 'image/png';
+
+    return `data:${mimeType};base64,${base64}`;
+  } catch (error) {
+    console.error('Error fetching logo:', error);
+    return '';
+  }
+};
+
+/**
+ * Generate HTML for nameplate preview - Industrial Design
+ */
+export const generatePreviewHTML = (data: NameplatePreviewData): string => {
+  console.log('generatePreviewHTML called with data:', {
+    modelName: data.model?.fullName || 'unknown',
+    specsCount: data.selectedSpecs?.length || 0,
+    language: data.language,
+    hasLogo: !!data.logoBase64,
+  });
+
+  // Validate required data
+  if (!data || !data.model) {
+    console.error('Invalid data passed to generatePreviewHTML:', data);
+    return '<div class="error">Invalid data: missing model information</div>';
+  }
+
+  const {
+    model,
+    selectedSpecs = [],
+    serialNumber = '',
+    manufacturingDate = '',
+    manufacturingPlace = '',
+    madeInAlgeriaText = '',
+    company,
+    logoBase64 = '',
+    config,
+    language = 'FR',
+  } = data;
+
+  // Force enable nameplates if disabled (for preview purposes)
+  if (!config || config.useInNameplate === false) {
+    console.warn('Nameplates are disabled in settings, forcing enable for preview');
+    // Update config to enable nameplates
+    if (config) {
+      config.useInNameplate = true;
+    }
+  }
+
+  if (!config.useInNameplate) {
+    console.warn('Nameplates are disabled in settings');
+    return '<div class="error">Nameplates are disabled in settings</div>';
+  }
+
+  // Get label translations
+  const getLabel = (labels: { en: string; fr: string; ar: string }): string => {
+    return labels[language.toLowerCase()] || labels.en;
+  };
+
+  // Map spec labels based on language
+  const specTranslations = {
+    fr: {
+      power: 'Puissance :',
+      machine: 'Machine :',
+      type: 'Type :',
+      frequency: 'Fréquence :',
+      placeDate: 'Lieu & Date :',
+      serialNumber: 'N° Série :',
+      capacity: 'Capacité :',
+      tel: 'Tel:',
+      address: 'Adresse :',
+      madeInAlgeria: 'Made in Algeria',
+      industrialManufacturing: 'FABRICATION DES MACHINES INDUSTRIELLE',
+    },
+    en: {
+      power: 'Power :',
+      machine: 'Machine :',
+      type: 'Type :',
+      frequency: 'Frequency :',
+      placeDate: 'Place & Date :',
+      serialNumber: 'Serial No. :',
+      capacity: 'Capacity :',
+      tel: 'Tel:',
+      address: 'Address :',
+      madeInAlgeria: 'Made in Algeria',
+      industrialManufacturing: 'INDUSTRIAL MACHINE MANUFACTURING',
+    },
+    ar: {
+      power: 'القدرة :',
+      machine: 'الآلة :',
+      type: 'النوع :',
+      frequency: 'التردد :',
+      placeDate: 'المكان والتاريخ :',
+      serialNumber: 'رقم التسلسل :',
+      capacity: 'السعة :',
+      tel: 'هاتف:',
+      address: 'العنوان :',
+      madeInAlgeria: 'صنع في الجزائر',
+      industrialManufacturing: 'تصنيع الآلات الصناعية',
+    },
+  };
+
+  const t = specTranslations[language] || specTranslations.fr;
+
+  // Get spec values (up to 4 specs)
+  const getSpecValue = (index: number): string => {
+    if (selectedSpecs[index]) {
+      const spec = selectedSpecs[index];
+      return `${spec.value}${spec.unit ? ' ' + spec.unit : ''}`;
+    }
+    return '';
+  };
+
+  // Map specs to table cells
+  const spec1 = getSpecValue(0); // e.g., Power
+  const spec2 = getSpecValue(1); // e.g., Frequency
+  const spec3 = getSpecValue(2); // e.g., Type
+  const spec4 = getSpecValue(3); // e.g., Capacity
+
+  // Get company phone and address
+  const phone = company.phoneNumbers?.[0] || '';
+  const address = company.address || '';
+
+  // Combine place and date
+  const placeDateStr = `${manufacturingPlace} ${manufacturingDate}`.trim();
+
+  // Logo HTML or fallback
+  const logoHtml = logoBase64
+    ? `<img src="${logoBase64}" alt="Logo" class="logo" />`
+    : `<div class="logo-text">${company.name || 'LA SOURCE<br>MACHINE'}</div>`;
+
+  return `
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Plaque Signalétique Industrielle</title>
+  <style>
+    /* Color Variables based on Logo */
+    :root {
+      --brand-blue: #14598d; /* Deep blue from the gear in the logo */
+      --light-blue: #e8f0f6; /* Soft blue for label backgrounds */
+      --text-dark: #222222;
+    }
+
+    /* Nameplate Container */
+    .nameplate {
+      font-family: 'Helvetica Neue', Arial, sans-serif;
+      width: 700px;
+      border: 4px solid var(--brand-blue);
+      background-color: #ffffff;
+      padding: 20px;
+      box-sizing: border-box;
+      margin: 20px auto;
+      color: var(--text-dark);
+      border-radius: 6px;
+      box-shadow: 0 5px 15px rgba(20, 89, 141, 0.15);
+    }
+
+    /* LINE 1: Header Layout */
+    .header-container {
+      display: flex;
+      align-items: center;
+      margin-bottom: 15px;
+      border-bottom: 3px solid var(--brand-blue);
+      padding-bottom: 15px;
+    }
+
+    /* Logo Image */
+    .logo {
+      width: 120px;
+      height: 120px;
+      object-fit: contain;
+      flex-shrink: 0;
+    }
+
+    /* Main Title */
+    .title {
+      flex-grow: 1;
+      text-align: center;
+      font-weight: 900;
+      font-size: 23px;
+      color: var(--brand-blue);
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      padding-left: 15px;
+      padding-right: 15px;
+    }
+
+    /* Specifications Table (Lines 2 through 7) */
+    .specs-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 15px;
+      background-color: #fff;
+    }
+
+    .specs-table td {
+      border: 2px solid var(--brand-blue);
+      padding: 10px 12px;
+      font-size: 15px;
+    }
+
+    .specs-table .label {
+      font-weight: bold;
+      background-color: var(--light-blue);
+      color: var(--brand-blue);
+      width: 20%;
+      white-space: nowrap;
+      text-transform: uppercase;
+      font-size: 13px;
+    }
+
+    .specs-table .value {
+      font-weight: 600;
+    }
+
+    .half-width {
+      width: 30%;
+    }
+
+    /* LINE 7: Contact Info specific styling */
+    .specs-table .contact-info {
+      text-align: center;
+      font-weight: bold;
+      background-color: #fafafa;
+      font-size: 15px;
+      letter-spacing: 0.5px;
+    }
+
+    /* Footer / Made in Algeria */
+    .footer {
+      text-align: center;
+      font-weight: 900;
+      font-size: 18px;
+      color: var(--brand-blue);
+      text-transform: uppercase;
+      letter-spacing: 3px;
+      margin-top: 5px;
+    }
+
+    /* RTL support for Arabic */
+    [dir="rtl"] .header-container {
+      flex-direction: row-reverse;
+    }
+
+    [dir="rtl"] .title {
+      padding-left: 0;
+      padding-right: 15px;
+    }
+
+    [dir="rtl"] .logo {
+      margin-left: 0;
+      margin-right: 15px;
+    }
+
+    @media print {
+      .nameplate {
+        border: 4px solid #14598d !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+    }
+  </style>
+</head>
+<body>
+
+<div class="nameplate" dir="${language === 'AR' ? 'rtl' : 'ltr'}">
+  <div class="header-container">
+    ${logoBase64
+      ? `<img class="logo" src="${logoBase64}" alt="Company Logo">`
+      : `<div class="logo" style="display: flex; align-items: center; justify-content: center; background-color: #f0f0f0; border: 2px dashed #888;">${company.name || 'Logo'}</div>`
+    }
+    <div class="title">${t.industrialManufacturing}</div>
+  </div>
+
+  <table class="specs-table">
+    <tr>
+      <td class="label">${t.machine}</td>
+      <td class="value" colspan="3">${model.fullName}</td>
+    </tr>
+
+    ${spec1 ? `
+    <tr>
+      <td class="label">${t.power}</td>
+      <td class="value half-width">${spec1}</td>
+      ${spec2 ? `
+      <td class="label">${t.frequency}</td>
+      <td class="value half-width">${spec2}</td>
+      ` : `
+      <td class="label" style="width: 30%">&nbsp;</td>
+      <td class="value half-width">&nbsp;</td>
+      `}
+    </tr>
+    ` : ''}
+
+    ${spec3 ? `
+    <tr>
+      <td class="label">${t.type}</td>
+      <td class="value half-width">${spec3}</td>
+      ${spec4 ? `
+      <td class="label">${t.capacity}</td>
+      <td class="value half-width">${spec4}</td>
+      ` : `
+      <td class="label" style="width: 30%">&nbsp;</td>
+      <td class="value half-width">&nbsp;</td>
+      `}
+    </tr>
+    ` : ''}
+
+    <tr>
+      <td class="label">${t.placeDate}</td>
+      <td class="value" colspan="3">${placeDateStr}</td>
+    </tr>
+
+    <tr>
+      <td class="label">${t.serialNumber}</td>
+      <td class="value" colspan="3">${serialNumber}</td>
+    </tr>
+
+    ${phone || address ? `
+    <tr>
+      <td class="value contact-info" colspan="4">
+        ${phone ? `Tel: ${phone}` : ''}
+        ${phone && address ? ' &nbsp; | &nbsp; ' : ''}
+        ${address ? `Adresse : ${address}` : ''}
+      </td>
+    </tr>
+    ` : ''}
+  </table>
+
+  <div class="footer">${madeInAlgeriaText}</div>
+</div>
+
+</body>
+</html>
+
+  `.trim();
+};
+
+/**
+ * Generate PDF from HTML using html2canvas and jspdf
+ */
+export const generatePDFFromHTML = async (
+  html: string,
+  fileName: string = 'nameplate.pdf'
+): Promise<void> => {
+  if (typeof window === 'undefined') {
+    throw new Error('PDF generation is only available in the browser');
+  }
+
+  const { default: html2canvas } = await import('html2canvas');
+  const { default: jspdf } = await import('jspdf');
+
+  // Create a container to render the HTML
+  const container = document.createElement('div');
+  container.innerHTML = html;
+  container.style.position = 'fixed';
+  container.style.left = '-9999px';
+  container.style.top = '0';
+  container.style.zIndex = '-1';
+  document.body.appendChild(container);
+
+  try {
+    // Wait for images to load
+    const images = container.querySelectorAll('img');
+    await Promise.all(
+      Array.from(images).map(
+        img =>
+          new Promise<void>((resolve) => {
+            if (img.complete) {
+              resolve();
+            } else {
+              img.onload = () => resolve();
+              img.onerror = () => resolve();
+            }
+          })
+      )
+    );
+
+    // Capture HTML as canvas
+    const canvas = await html2canvas(container.querySelector('.nameplate') as HTMLElement, {
+      scale: 2, // Higher scale for better quality
+      useCORS: true,
+      logging: false,
+    });
+
+    // Create PDF
+    const imgData = canvas.toDataURL('image/png');
+    const pdf = new jspdf({
+      orientation: canvas.width > canvas.height ? 'landscape' : 'portrait',
+      unit: 'mm',
+      format: [700 * 0.264583, 140], // Convert 700px to mm, height approximate
+    });
+
+    const pdfWidth = pdf.internal.pageSize.getWidth();
+    const pdfHeight = pdf.internal.pageSize.getHeight();
+    pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight);
+
+    // Save PDF
+    pdf.save(fileName);
+  } finally {
+    // Clean up
+    document.body.removeChild(container);
+  }
+};
+
+/**
+ * Print HTML directly
+ */
+export const printHTMLWithIframe = async (html: string): Promise<void> => {
+  if (typeof window === 'undefined') {
+    throw new Error('Print is only available in the browser');
+  }
+
+  const iframe = document.createElement('iframe');
+  iframe.style.display = 'none';
+  document.body.appendChild(iframe);
+
+  const iframeDoc = iframe.contentDocument || iframe.contentWindow?.document;
+  if (!iframeDoc) {
+    document.body.removeChild(iframe);
+    throw new Error('Could not access iframe document');
+  }
+
+  iframeDoc.open();
+  iframeDoc.write(html);
+  iframeDoc.close();
+
+  // Wait for resources to load
+  await new Promise(resolve => setTimeout(resolve, 500));
+
+  iframe.contentWindow?.print();
+
+  // Clean up
+  setTimeout(() => {
+    document.body.removeChild(iframe);
+  }, 1000);
+};
