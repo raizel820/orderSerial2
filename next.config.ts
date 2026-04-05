@@ -5,6 +5,7 @@ const nextConfig: NextConfig = {
   typescript: {
     ignoreBuildErrors: true
   },
+    output: 'standalone',
   reactStrictMode: false,
   // Allow cross-origin requests from the preview environment
   allowedDevOrigins: [
